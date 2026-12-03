@@ -1,4 +1,6 @@
 import io
+import smtplib
+import time
 import dns.resolver
 import pandas as pd
 import streamlit as st
@@ -33,7 +35,7 @@ def check(raw, cache):
         status, reason = "Risky", "Known disposable provider"
     return {"Normalized email": email, "Status": status, "Reason": reason}
 
-single, bulk = st.tabs(["Single email", "Bulk verification"])
+single, bulk, connectivity = st.tabs(["Single email", "Bulk verification", "SMTP connectivity test"])
 with single:
     email = st.text_input("Email address")
     if st.button("Verify email", type="primary"):
@@ -96,3 +98,32 @@ with bulk:
                 st.session_state.pop("report", None)
                 st.session_state.pop("status_col", None)
                 st.rerun()
+
+with connectivity:
+    st.subheader("Outbound SMTP connectivity")
+    st.caption("Tests TCP port 25 and the SMTP greeting on fixed public mail servers. No email address, credentials, or message is transmitted.")
+    if st.button("Run SMTP connectivity test", type="primary"):
+        rows = []
+        with st.spinner("Checking outbound SMTP access..."):
+            for host in ["gmail-smtp-in.l.google.com", "alt1.gmail-smtp-in.l.google.com", "mta5.am0.yahoodns.net"]:
+                start = time.monotonic()
+                client = smtplib.SMTP(timeout=5)
+                try:
+                    code, greeting = client.connect(host, 25)
+                    status = "Reachable" if code == 220 else "Connected; unexpected greeting"
+                    detail = "SMTP response " + str(code)
+                except (TimeoutError, OSError, smtplib.SMTPException) as exc:
+                    status = "Not confirmed"
+                    detail = str(exc)[:250]
+                finally:
+                    client.close()
+                rows.append({"Server": host, "Port": 25, "Status": status, "Detail": detail, "Seconds": round(time.monotonic()-start, 2)})
+        st.session_state["smtp_connectivity"] = rows
+    if "smtp_connectivity" in st.session_state:
+        rows = st.session_state["smtp_connectivity"]
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        if any(row["Status"] == "Reachable" for row in rows):
+            st.success("At least one SMTP server returned a greeting. Outbound SMTP is reachable for that destination.")
+        else:
+            st.warning("SMTP access could not be confirmed. Hosting restrictions, DNS, or remote server filtering may be responsible.")
+        st.info("Connectivity alone does not establish whether a mailbox exists. Recipient verification is not performed by this test.")
